@@ -23,3 +23,7 @@ Reproduce: `gcc -O2 -o osdsim independent-osd/osdsim.c -lm; ./osdsim 2 64 4 3000
 
 ## Compute estimate (arithmetic, not measured)
 CCSDS(128,64): ECCT uses n + (n-k) = 192 tokens. Per layer at d = 128 with a 4d feed-forward: attention projections 4·192·128² ≈ 12.6M multiply-adds, feed-forward 8·192·128² ≈ 25M, attention scores and mixing 2·192²·128 ≈ 9.4M, so about 47M per layer. With N = 10 layers that is about 0.47G multiply-adds (about 0.94 GFLOP) per frame, before masking tricks. At an assumed 50 GFLOP/s on one core that is about 19 ms per frame, roughly 60x our OSD-2; a GPU batch can change that. We have not run it (no torch installed here), so treat this as an estimate to be replaced by a measurement.
+
+## Forward-pass timing (7 Dec 10:58 UTC, a rough upper bound only)
+
+`ecct_time.py`: untrained PyTorch 2.15 CPU, 1 thread, ECCT-shaped stack (N=128, K=64, 192 tokens, d=128, 10 layers, 8 heads, random sparse mask; not the authors' code or weights). Measured on a machine with load average ~75, so these are inflated by contention: 192 ms/frame at batch 1, 589 ms/frame at batch 64. The ~0.94 GFLOP/frame arithmetic estimate above suggests tens of ms on an idle core. Either way it is well above the ~300 µs for order-2 OSD, but the 300 µs figure was also taken on a shared box, so treat the ratio as unmeasured until someone reruns both on an idle machine with the real model.
