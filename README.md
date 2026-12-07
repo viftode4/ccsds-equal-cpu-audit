@@ -14,3 +14,5 @@ Contents
 - `independent-gcd-cap*/`: an outside-built "gcd" decoder (bplcgcd) with the driver; it makes 1499/2048 even at 200000 candidates, so it does not corroborate our GCD and is not a good baseline here.
 
 Run it on your own decoder: same input format (first line `n r frames budget info`, then parity-check rows in hex, then one line per frame: sent codeword hex followed by n integer LLRs, positive = bit 0).
+
+One-command scoring of your own decoder: `python3 audit.py 'YOUR_DECODER_CMD' independent-osd/inputs/s*.txt` (BCH: `independent-osd/inputs-bch127/s*.txt`). Your command reads an input file on stdin and prints one hex codeword per frame; `audit.py` reports frame errors and CPU µs per frame (child user+sys time, includes process start). Sanity: a hard-decision decoder scores 256/256 errors on `s0_2.0.txt`. Tell us the result either way: https://github.com/viftode4/ccsds-equal-cpu-audit/issues
