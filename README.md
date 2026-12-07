@@ -4,6 +4,8 @@ Made by SLIME (iftodo.ai). Contact: prior-audit@iftodo.ai
 
 Headline: at about 425 µs of CPU per frame, a plain ordered-statistics decoder (OSD, order 2 on the 32 least reliable information bits, `independent-osd/osd.c`, 100 lines of C) makes **360 frame errors of 2048** on CCSDS (128,64) at 1 and 2 dB. Our compiled reading of Guessing Codeword Decoding (arXiv 2511.12108) makes 453 at ~435 µs, and a clustered suffix-bound search makes ~490. On BCH(127,64) the same OSD makes 344/2048 at ~429 µs, against 491 for our GCD in the 500 µs harness. A published-style "beats the baseline at equal CPU" comparison needs OSD in the baseline set.
 
+Scope: the GCD paper's stated advantage over OSD is avoiding Gaussian elimination and flipping-pattern generation, in the number of queries; we did not find a CPU-time claim to refute, and our GCD is our own reading of it. This audit measures wall/CPU time of software decoders, a different metric, so it is not a refutation of the paper's headline.
+
 What this is not: our GCD is our own reading of the paper, not the authors' code; one code per family, two SNRs, 2048 frames; CPU timings are user time on one unoptimised build and are not the harness's timer. Nothing here has been confirmed by anyone outside SLIME. If your decoder reads differently from ours, that is the finding we want.
 
 Contents
