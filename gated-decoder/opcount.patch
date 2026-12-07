@@ -1,0 +1,285 @@
+--- bp-osd/decode.cpp
++++ bp-osd/decode.cpp
+@@ -10,6 +10,19 @@
+ #include <string>
+ #include <vector>
+ 
++// Hardware-independent operation counters, compiled in only with -DOPCOUNT.
++// Units are 64-bit machine-word operations: a 128-bit XOR/AND counts 2.
++#ifdef OPCOUNT
++struct OpCounters {
++    uint64_t xor64 = 0, logic64 = 0, pop64 = 0, sadd = 0, lut = 0, cmp = 0,
++             sortcmp = 0, misc = 0, clock = 0, deadline_hits = 0;
++};
++inline OpCounters opc;
++#define OPC(field, amount) (opc.field += (amount))
++#else
++#define OPC(field, amount) ((void)0)
++#endif
++
+ using Word = __uint128_t;
+ using Syndrome = uint64_t;
+ using Cost = int64_t;
+@@ -24,6 +37,10 @@
+ int parity(Word x) { return count(x) & 1; }
+ 
+ int64_t cpu_ns() {
++    OPC(clock, 1);
++#ifdef OPC_NOTIME
++    return 0;  // determinism test only: no clock, so no deadline ever fires
++#endif
+     timespec stamp{};
+     if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &stamp)) throw std::runtime_error("process clock");
+     return stamp.tv_sec * 1000000000LL + stamp.tv_nsec;
+@@ -55,6 +72,7 @@
+ 
+     Syndrome syndrome(Word x) const {
+         Syndrome out = 0;
++        OPC(xor64, count(x)); OPC(logic64, 2 * count(x));
+         for (; x; x &= x - 1) out ^= column[first(x)];
+         return out;
+     }
+@@ -68,17 +86,18 @@
+ 
+     Frame(const Code& code, const std::vector<int>& llr, bool sort = true) : order(sort ? code.n : 0) {
+         for (int i = 0; i < code.n; ++i) {
+-            if (llr[i] < 0) hard |= bit(i);
++            if (llr[i] < 0) { hard |= bit(i); OPC(logic64, 2); }
+             weight[i] = std::abs(Cost{llr[i]});
+         }
+         target = code.syndrome(hard);
+         if (!sort) return;
+         std::iota(order.begin(), order.end(), 0);
+-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return weight[a] < weight[b]; });
++        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { OPC(sortcmp, 1); return weight[a] < weight[b]; });
+     }
+ 
+     Cost cost(Word x) const {
+         Cost out = 0;
++        OPC(sadd, count(x)); OPC(logic64, 2 * count(x));
+         for (; x; x &= x - 1) out += weight[first(x)];
+         return out;
+     }
+@@ -101,6 +120,7 @@
+                     preimage[p] = x;
+                     break;
+                 }
++                OPC(xor64, 3);
+                 s ^= image[p];
+                 x ^= preimage[p];
+             }
+@@ -116,6 +136,7 @@
+         while (s) {
+             int p = 63 - __builtin_clzll(s);
+             if (!image[p]) throw std::runtime_error("inconsistent syndrome");
++            OPC(xor64, 3);
+             s ^= image[p];
+             x ^= preimage[p];
+         }
+@@ -131,6 +152,7 @@
+     bool osd2_complete = false;
+ 
+     void consider(Word x, Cost v) {
++        OPC(cmp, 1);
+         if (v < value) {
+             value = v;
+             correction = x;
+--- bp-osd/stronger/compare.cpp
++++ bp-osd/stronger/compare.cpp
+@@ -142,6 +142,7 @@
+ 
+ public:
+     CostTable(const Frame& frame, int n) {
++        OPC(sadd, 15 * ((n + 3) / 4));
+         for (int i = 0; i < (n + 3) / 4; ++i) {
+             for (unsigned subset = 1; subset < 16; ++subset) {
+                 unsigned bit_index = __builtin_ctz(subset);
+@@ -164,6 +165,7 @@
+     }
+ 
+     Cost dense(Word correction) const {
++        OPC(lut, 32); OPC(sadd, 31);
+         return half<0>(correction, std::make_index_sequence<16>{}) +
+                half<16>(correction >> 64, std::make_index_sequence<16>{});
+     }
+@@ -342,6 +344,7 @@
+ 
+ public:
+     QuantizedBound(const Frame& frame, int n) {
++        OPC(cmp, n); OPC(misc, 6 * n);
+         const Cost maximum = *std::max_element(frame.weight.begin(), frame.weight.begin() + n);
+         step = std::max(Cost{1}, (maximum + 14) / 15);
+         for (int i = 0; i < n; ++i) {
+@@ -353,6 +356,7 @@
+     }
+ 
+     Cost operator()(Word correction) const {
++        OPC(logic64, 8); OPC(pop64, 8); OPC(sadd, 3);
+         return step * (count(correction & masks[0]) + 2 * count(correction & masks[1]) +
+                        4 * count(correction & masks[2]) + 8 * count(correction & masks[3]));
+     }
+@@ -366,31 +370,39 @@
+     const Word center = basis.solve(frame.target);
+     Answer best{center, frame.cost(center)};
+     const int order_zero_gate = cap_triples ? 14 : 10;
++    OPC(cmp, 1);
+     if (adaptive_scale > 0 && best.value * adaptive_scale <= order_zero_gate) return best;
+     const CostTable cost(frame, n);
+     const QuantizedBound lower(frame, n);
+     const auto& free = basis.free_bits;
+     const int k = free.size();
+     auto consider = [&](Word correction) {
++        OPC(cmp, 1);
+         if (lower(correction) >= best.value) return;
+         ++best.work;
+         best.consider(correction, cost.dense(correction));
+     };
+     for (int i = 0; i < k; ++i) {
+         const Cost single_cost = frame.weight[free[i]];
++        OPC(cmp, 1);
+         if (single_cost >= best.value) break;
+-        if ((!alternate || (i % 4 == 0)) && cpu_ns() >= deadline) return best;
++        if ((!alternate || (i % 4 == 0)) && cpu_ns() >= deadline) { OPC(deadline_hits, 1); return best; }
+         const Word single = center ^ basis.moves[i];
++        OPC(xor64, 2);
+         consider(single);
+         for (int j = i + 1; j < k; ++j) {
++            OPC(sadd, 1); OPC(cmp, 1);
+             if (single_cost + frame.weight[free[j]] >= best.value) break;
++            OPC(xor64, 2);
+             consider(single ^ basis.moves[j]);
+         }
+     }
+     best.osd2_complete = true;
+     best.certified = !best.value || k <= 2;
+     if (!triples || best.certified) return best;
++    OPC(cmp, 1);
+     if (adaptive_scale > 0 && best.value * adaptive_scale <= extension_gate) return best;
++    OPC(sadd, 2); OPC(cmp, 1);
+     if (cap_triples && (k < 3 ||
+         frame.weight[free[0]] + frame.weight[free[1]] + frame.weight[free[2]] >= best.value)) {
+         return best;
+@@ -402,15 +414,18 @@
+     const int max_rank_sum = cap_triples ? std::min(72, 3 * k - 6) : 3 * k - 6;
+     const int64_t triple_deadline = cap_triples ? std::min(deadline, cpu_ns() + 50000) : deadline;
+     for (int sum = 3; sum <= max_rank_sum; ++sum) {
+-        if (cpu_ns() >= triple_deadline) return best;
++        if (cpu_ns() >= triple_deadline) { OPC(deadline_hits, 1); return best; }
+         for (int i = 0; i < k && 3 * i + 3 <= sum; ++i) {
+             const Word single = center ^ basis.moves[i];
++            OPC(xor64, 2);
+             const Cost single_cost = frame.weight[free[i]];
+             const int begin = std::max(i + 1, sum - i - k + 1);
+             const int end = (sum - i - 1) / 2;
+             for (int j = begin; j <= end; ++j) {
+                 const int l = sum - i - j;
++                OPC(sadd, 2); OPC(cmp, 1);
+                 if (single_cost + frame.weight[free[j]] + frame.weight[free[l]] >= best.value) continue;
++                OPC(xor64, 4);
+                 consider(single ^ basis.moves[j] ^ basis.moves[l]);
+             }
+         }
+--- bp-osd/stronger/projected.hpp
++++ bp-osd/stronger/projected.hpp
+@@ -22,6 +22,7 @@
+         if (!(free_mask & bit(*i))) positions[size++] = *i;
+     }
+     auto project = [&](Word correction) {
++        OPC(logic64, 2 * size);
+         unsigned mask = 0;
+         for (int i = 0; i < size; ++i) mask |= !!(correction & bit(positions[i])) << i;
+         return mask;
+@@ -40,9 +41,11 @@
+     // Inserting in reverse puts smaller second ranks first within each
+     // bucket, while requiring first < second < third avoids duplicates.
+     for (int second = k - 2; second >= 1; --second) {
+-        if ((second % 8 == 1) && cpu_ns() >= triple_deadline) return;
++        if ((second % 8 == 1) && cpu_ns() >= triple_deadline) { OPC(deadline_hits, 1); return; }
+         for (int third = k - 1; third > second; --third) {
++            OPC(sadd, 2); OPC(cmp, 1);
+             if (paid[0] + paid[second] + paid[third] >= best.value) continue;
++            OPC(xor64, 1);
+             const auto signature = projection[second] ^ projection[third];
+             pairs[next_pair] = {head[signature], static_cast<uint8_t>(second), static_cast<uint8_t>(third)};
+             head[signature] = next_pair++;
+@@ -50,18 +53,24 @@
+     }
+ 
+     auto visit = [&](unsigned mask, Cost project_cost) {
+-        if (cpu_ns() >= triple_deadline) return false;
++        if (cpu_ns() >= triple_deadline) { OPC(deadline_hits, 1); return false; }
+         for (int first = 0; first < k - 2; ++first) {
++            OPC(sadd, 3); OPC(cmp, 1);
+             if (project_cost + paid[first] + paid[first + 1] + paid[first + 2] >= best.value) break;
+             const Word single = center ^ basis.moves[first];
++            OPC(xor64, 2 + 2);
+             uint16_t position = head[projected_center ^ projection[first] ^ mask];
+             while (position) {
+                 const auto [previous, second, third] = pairs[position];
+                 position = previous;
++                OPC(cmp, 1);
++                if (second > first) OPC(sadd, 3);
++                if (second > first) OPC(cmp, 1);
+                 if (second <= first || project_cost + paid[first] + paid[second] + paid[third] >= best.value) {
+                     continue;
+                 }
+                 const Word correction = single ^ basis.moves[second] ^ basis.moves[third];
++                OPC(xor64, 4); OPC(cmp, 1);
+                 if (lower(correction) >= best.value) continue;
+                 ++best.work;
+                 best.consider(correction, cost.dense(correction));
+@@ -75,11 +84,13 @@
+     Cost minimum_residual = 0;
+     for (int weight = 1; weight <= size; ++weight) {
+         minimum_residual += frame.weight[positions[size - weight]];
++        OPC(sadd, 4); OPC(cmp, 1);
+         if (minimum_residual + paid[0] + paid[1] + paid[2] >= best.value) break;
+         const unsigned end = 1u << size;
+         for (unsigned mask = (1u << weight) - 1; mask < end;) {
+             Cost residual = 0;
+             unsigned reversed = 0;
++            OPC(sadd, weight); OPC(misc, 8);
+             for (unsigned set = mask; set; set &= set - 1) {
+                 const int index = size - 1 - __builtin_ctz(set);
+                 residual += frame.weight[positions[index]];
+--- bp-osd/stronger/zero.hpp
++++ bp-osd/stronger/zero.hpp
+@@ -18,6 +18,7 @@
+         if (size == width) break;
+     }
+     const auto project = [&](Word correction) {
++        OPC(logic64, 2 * size);
+         unsigned mask = 0;
+         for (unsigned i = 0; i < size; ++i) mask |= bool(correction & pivots[i]) << i;
+         return mask;
+@@ -29,23 +30,29 @@
+     for (unsigned rank = 0; rank < free.size(); ++rank) {
+         signatures[rank] = project(basis.moves[rank]);
+         matching[signatures[rank]] |= bit(rank);
++        OPC(logic64, 2);
+         paid[rank] = frame.weight[free[rank]];
+     }
+ 
+     for (unsigned first_rank = 0; first_rank + 2 < free.size(); ++first_rank) {
++        OPC(sadd, 2); OPC(cmp, 1);
+         if (paid[first_rank] + paid[first_rank + 1] + paid[first_rank + 2] >= best.value) break;
+-        if ((first_rank % 4 == 0) && cpu_ns() >= deadline) break;
++        if ((first_rank % 4 == 0) && cpu_ns() >= deadline) { OPC(deadline_hits, 1); break; }
+         const Word single = center ^ basis.moves[first_rank];
+         const unsigned needed = target ^ signatures[first_rank];
++        OPC(xor64, 3);
+         for (unsigned second = first_rank + 1; second + 1 < free.size(); ++second) {
+             const Cost partial = paid[first_rank] + paid[second];
++            OPC(sadd, 2); OPC(cmp, 1); OPC(xor64, 1); OPC(logic64, 4);
+             if (partial + paid[second + 1] >= best.value) break;
+             Word thirds = matching[needed ^ signatures[second]] & ~(bit(second + 1) - 1);
+             while (thirds) {
+                 const int third = first(thirds);
+                 thirds &= thirds - 1;
++                OPC(logic64, 2); OPC(sadd, 1); OPC(cmp, 1);
+                 if (partial + paid[third] >= best.value) break;
+                 const Word correction = single ^ basis.moves[second] ^ basis.moves[third];
++                OPC(xor64, 4); OPC(cmp, 1);
+                 if (lower(correction) >= best.value) continue;
+                 ++best.work;
+                 best.consider(correction, cost.dense(correction));
