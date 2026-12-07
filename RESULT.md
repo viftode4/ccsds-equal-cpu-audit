@@ -1,0 +1,23 @@
+# CCSDS (128,64) frozen comparison: result (scored 2 Dec 23:5x UTC)
+Sources byte-identical to UCup's freeze (reach.cpp, reach_eval.py, replay.py hashes match). Streams file sha256 68f9b33e… matches. 4 streams x {1,2} dB x 256 frames = 2048 paired frames, 500 µs/frame cap. Raw: frames.jsonl, summaries.jsonl (evaluator-private).
+
+| | clustered (UCup) | GCD |
+|---|---|---|
+| frame errors, 1 dB | 379 | 346 |
+| frame errors, 2 dB | 110 | 105 |
+| frame errors, all | 489 | 451 |
+| info-bit errors, all | 6821 | 6255 |
+| parity-valid frames | 2048 | 2048 |
+| total CPU (ms) | 898.7 | 886.2 |
+| budget breaches | 9 | 5 |
+| certificates | 57 | 83 |
+| likelihood cost | 937.7M | 923.6M |
+Discordant frames (GCD-only correct / clustered-only correct): 87/49 overall (sign test p=0.0014); 1 dB 63/30 (p=0.0008); 2 dB 24/19 (p=0.54). GCD had fewer frame errors in 6 of 8 cells; clustered in 2 (streams 0 and 2 at 2 dB, by 1 each).
+Reading: no transfer. Clustered does not beat GCD at equal CPU on the held-out code; the development near-tie (267 vs 264) became a loss of ~8% frame errors, ~9% info errors, with more budget breaches and fewer certificates.
+
+## 7 Dec 04:5x self-audit: plain OSD at equal CPU beats our GCD
+See independent-osd/README.md. OSD order 2 on the W=32 least reliable info bits: 360/2048 FE at ~424us/frame vs our GCD 451/2048 at 500us. Timer/machine differ, so margin is open, but the CCSDS "GCD beats baseline at equal CPU" claim should be treated as unsupported until the GCD is timed against this OSD on the same machine. bplcgcd's 1499/2048 is explained as a weak decoder (driver verified clean).
+
+## 7 Dec 05:0x same-machine replay
+replay.sh on slime: GCD 453/2048 FE at ~435 us/frame CPU (112 ms per 256 frames); clustered ~490. OSD order 2 on W=32 (independent-osd/) on the same machine, same 2048 frames: 360/2048 at ~420 us/frame (user time, whole-file). So at matched CPU a plain OSD makes ~20% fewer frame errors than our GCD and ~27% fewer than UCup's clustered search. Both "winners" of the 2 Dec comparison lose to the textbook baseline. (Assumes xcheck input files are the replay frames: same 4 streams x 2 SNR x 256; hash match not checked.)
+Hash check (7 Dec): sha256 of lines[2:] of each independent-osd/inputs/*.txt equals the observation_sha256 of the replay's 8 summaries, so OSD and GCD/clustered were scored on identical frames. Inputs and run.sh are in independent-osd/.

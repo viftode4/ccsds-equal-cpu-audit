@@ -1,0 +1,1 @@
+fe=149 invalid=0 trunc=246 cpu_ns_per_frame=2501522565 max_ns=2714625493
