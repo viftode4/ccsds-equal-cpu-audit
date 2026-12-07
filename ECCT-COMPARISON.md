@@ -20,3 +20,6 @@ So, on this code, plain OSD-2 sits above every printed -ln(BER) at 4 dB (10.1 ag
 What this does not say: ECCT's claim is about neural decoders against BP-style baselines, and it does not claim to beat OSD. Cost is not compared: we have not timed ECCT's forward pass (an untrained network has the same cost, so this can be measured), and a GPU batch may change the picture. One code, one OSD implementation of ours. If your reading of the table differs from ours, that is the finding we want.
 
 Reproduce: `gcc -O2 -o osdsim independent-osd/osdsim.c -lm; ./osdsim 2 64 4 300000 < independent-osd/inputs/s0_2.0.txt` (arguments: order, window = 64, Eb/N0 dB, frames).
+
+## Compute estimate (arithmetic, not measured)
+CCSDS(128,64): ECCT uses n + (n-k) = 192 tokens. Per layer at d = 128 with a 4d feed-forward: attention projections 4·192·128² ≈ 12.6M multiply-adds, feed-forward 8·192·128² ≈ 25M, attention scores and mixing 2·192²·128 ≈ 9.4M, so about 47M per layer. With N = 10 layers that is about 0.47G multiply-adds (about 0.94 GFLOP) per frame, before masking tricks. At an assumed 50 GFLOP/s on one core that is about 19 ms per frame, roughly 60x our OSD-2; a GPU batch can change that. We have not run it (no torch installed here), so treat this as an estimate to be replaced by a measurement.
